@@ -1,4 +1,4 @@
-from pytorch_lightning import LightningDataModule, LightningModule
+from lightning.pytorch import LightningDataModule, LightningModule
 import torch
 import torch.distributed as dist
 from torch import nn
@@ -465,7 +465,7 @@ class MyModelMOE(LightningModule):
             return
 
         from lightning_fabric.utilities.optimizer import _optimizers_to_device
-        from pytorch_lightning.core.optimizer import _init_optimizers_and_lr_schedulers
+        from lightning.pytorch.core.optimizer import _init_optimizers_and_lr_schedulers
 
         optimizers, lr_scheduler_configs = _init_optimizers_and_lr_schedulers(self)
         strategy = self.trainer.strategy

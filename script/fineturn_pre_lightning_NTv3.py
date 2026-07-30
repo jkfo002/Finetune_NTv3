@@ -19,10 +19,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.utils.data import DataLoader, Dataset
-import pytorch_lightning as lightning
-from pytorch_lightning import Trainer, seed_everything
-from pytorch_lightning.loggers import TensorBoardLogger
-from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
+from lightning.pytorch import Trainer, seed_everything
+from lightning.pytorch.loggers import TensorBoardLogger
+from lightning.pytorch.callbacks import ModelCheckpoint, LearningRateMonitor
 from swanlab.integration.pytorch_lightning import SwanLabLogger
 from transformers import AutoConfig, AutoModelForMaskedLM, AutoTokenizer
 from tqdm.auto import tqdm
@@ -69,9 +68,18 @@ def set_logger(config: Dict):
             return os.environ.get(value[1:])
         return value
 
-    swanlab_api_key = _resolve_secret(config.get("swanlab_api_key"))
-    if swanlab_api_key:
-        swanlab.login(api_key=swanlab_api_key, save=False)
+    swanlab_mode = str(config.get("swanlab_mode", "offline")).lower()
+    valid_swanlab_modes = {"online", "offline", "local", "disabled"}
+    if swanlab_mode not in valid_swanlab_modes:
+        raise ValueError(
+            f"Invalid swanlab_mode: {swanlab_mode}. "
+            f"Expected one of: {sorted(valid_swanlab_modes)}"
+        )
+
+    if swanlab_mode == "online":
+        swanlab_api_key = _resolve_secret(config.get("swanlab_api_key"))
+        if swanlab_api_key:
+            swanlab.login(api_key=swanlab_api_key, save=False)
 
     swanlab_logdir = config.get("swanlab_logdir", config["log_dir"])
     os.makedirs(swanlab_logdir, exist_ok=True)
@@ -81,8 +89,8 @@ def set_logger(config: Dict):
         experiment_name=config.get("swanlab_experiment_name", config["logger_prefix"]),
         description=config.get("swanlab_description") or None,
         workspace=config.get("swanlab_workspace") or None,
-        logdir=swanlab_logdir,
-        mode=config.get("swanlab_mode", "cloud"),
+        log_dir=swanlab_logdir,
+        mode=swanlab_mode,
     )
 
 def main():

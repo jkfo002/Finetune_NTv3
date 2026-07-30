@@ -13,8 +13,6 @@ import numpy as np
 
 import torch
 from torch.utils.data import DataLoader, Dataset, IterableDataset
-import pytorch_lightning as lightning
-
 from .utils import crop_center, transform_fn
 
 # Process-local cache for file handles (one per worker process)

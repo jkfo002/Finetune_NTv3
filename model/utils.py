@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import tqdm
 import toml
-from pytorch_lightning import seed_everything
+from lightning.pytorch import seed_everything
 
 def load_config(config_path: str) -> Dict:
     with open(config_path, "r") as f:
