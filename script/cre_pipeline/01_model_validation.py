@@ -29,7 +29,8 @@ from common import (
     resolve_track_design,
     save_json,
 )
-from model.analysis import visualization_channels_means
+
+from script.plot.channel import visualization_channels_means
 import os
 
 def pearson_np(x: np.ndarray, y: np.ndarray) -> float:

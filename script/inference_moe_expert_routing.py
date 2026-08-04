@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from model.analysis import plot_moe_expert_routing
+from script.plot.moe import plot_moe_expert_routing
 from model.dataset import GenomeBigWigDataset
 from model.moe import HFModelWithMoE_Infer, load_moe_config
 from model.utils import (

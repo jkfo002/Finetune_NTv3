@@ -24,6 +24,7 @@ from common import (
     sanitize_sequence,
     save_json,
 )
+from model.decorator import NUC_CONFIG
 from model.head import SaliencyComputer
 
 
@@ -182,9 +183,9 @@ def main() -> None:
                 continue
 
             gradients, one_hots = saliency_computer.compute_saliency(sequence=sequence)
-            # Keep compatibility with historical script channel convention.
-            gradients_nt = gradients[:, 6:10]
-            one_hots_nt = one_hots[:, 6:10][:, [0, 2, 3, 1]]
+            # Select nucleotide channels in the canonical A/C/G/T order.
+            gradients_nt = gradients[:, NUC_CONFIG.ACGT_IDX]
+            one_hots_nt = one_hots[:, NUC_CONFIG.ACGT_IDX]
 
             gradients_chunk.append(gradients_nt)
             if args.save_onehot:
