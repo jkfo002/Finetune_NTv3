@@ -5,7 +5,7 @@ from model.utils import (
     load_Data, transform_fn
 )
 from model.dataset import GenomeBigWigDataset
-from model.analysis import visualization_channels_means
+from script.plot.channel import visualization_channels_means
 from model.decorator import NUC_CONFIG
 from model.metrics import InferMetrics
 
