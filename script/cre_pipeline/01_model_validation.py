@@ -30,7 +30,7 @@ from common import (
     save_json,
 )
 from model.analysis import visualization_channels_means
-
+import os
 
 def pearson_np(x: np.ndarray, y: np.ndarray) -> float:
     mask = np.isfinite(x) & np.isfinite(y)
@@ -192,6 +192,7 @@ def parse_args() -> argparse.Namespace:
         help="Upper Y-axis limit for track plots (lower bound fixed at 0).",
     )
     parser.add_argument("--plot-workers", type=int, default=8, help="Worker processes for plotting.")
+    parser.add_argument("--save_npy_path", type=str, default=None, help="Save numpy array to this path. Default None, do not save")
     return parser.parse_args()
 
 
@@ -259,6 +260,12 @@ def main() -> None:
                 pred_i = pred_cpu[i]
                 target_i = target_cpu[i]
 
+                # saveing for plot visualization
+                if args.save_npy_path is not None:
+                    os.makedirs(args.save_npy_path, exist_ok=True)
+                    np.save(os.path.join(args.save_npy_path, f"{region_id}_pred.npy"), pred_i)
+                    np.save(os.path.join(args.save_npy_path, f"{region_id}_target.npy"), target_i)
+
                 # pearson 计算
                 pearson_global, per_track, per_group, per_group_spearman, per_group_peak_auc = region_metrics_for_sample(
                     pred_i,
@@ -299,6 +306,7 @@ def main() -> None:
                 记录 group 级指标
                 """
                 for group_key, value in per_group.items():
+                    idx_list = list(score_groups[group_key])
                     region_group_rows.append(
                         {
                             "region_id": region_id,
@@ -306,6 +314,8 @@ def main() -> None:
                             "pearson": value,
                             "spearman": per_group_spearman[group_key],
                             "peak_auc": per_group_peak_auc[group_key],
+                            "mean_pred": float(np.nanmean(pred_i[:, idx_list])),
+                            "mean_target": float(np.nanmean(target_i[:, idx_list])),
                         }
                     )
                 
