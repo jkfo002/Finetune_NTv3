@@ -16,17 +16,14 @@ from tqdm import tqdm
 from common import (
     add_dataloader_args,
     add_model_args,
-    add_track_args,
-    build_delta_pairs,
-    build_score_groups,
+    add_sample_order_args,
     ensure_dir,
     load_regions,
     load_model_for_inference,
     load_project_config,
+    load_sample_order,
     make_dataloader,
     predict_tokens,
-    resolve_atac_timepoints,
-    resolve_track_design,
     save_json,
 )
 
@@ -179,7 +176,7 @@ def _plot_region_task(args: Tuple[Any, ...]) -> str:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     add_model_args(parser)
-    add_track_args(parser)
+    add_sample_order_args(parser, required=True)
     add_dataloader_args(parser)
     parser.add_argument("--regions-bed", default=None, help="Optional BED regions. Defaults to config gene_bed.")
     parser.add_argument("--output-dir", default="results/model_performance")
@@ -204,12 +201,9 @@ def main() -> None:
     output_dir = ensure_dir(args.output_dir)
     plots_dir = output_dir / "plots"
     config = load_project_config(args.config)
-    design = resolve_track_design(config, args.track_map)
-    score_groups = build_score_groups(design)
-    mean_order = score_groups # for plot func 聚合 track
-    baseline, infection = resolve_atac_timepoints(design, args.baseline_timepoint, args.infection_timepoints) # resolve timepoint
-    delta_pairs = build_delta_pairs(design, baseline, infection) # build_delta
     num_tracks = int(config["num_tracks"])
+    score_groups, delta_pairs = load_sample_order(args.sample_order, num_tracks)
+    mean_order = score_groups # for plot func 聚合 track
 
     # load module
     model, tokenizer, device = load_model_for_inference(
@@ -222,8 +216,8 @@ def main() -> None:
 
     # load region
     if args.regions_bed is None:
-        print(f"Trying to load region bed from config toml {args.config['gene_bed']}")
-        if args.config['gene_bed'] is None:
+        print(f"Trying to load region bed from config toml {config['gene_bed']}")
+        if config.get('gene_bed') is None:
             raise ValueError(f"No region were detected from both {args.regions_bed} and {args.config}")
     print(f"Loading regions from {args.regions_bed} in strand mode: {args.strand_mode}")
     regions = load_regions(config, bed_path=args.regions_bed, limit=args.limit_regions, strand_mode=args.strand_mode)
@@ -361,7 +355,13 @@ def main() -> None:
 
     region_group_df = pd.DataFrame(region_group_rows)
     region_track_df = pd.DataFrame(region_track_rows)
-    region_delta_df = pd.DataFrame(region_delta_rows)
+    if region_delta_rows:
+        region_delta_df = pd.DataFrame(region_delta_rows)
+    else:
+        # Keep a header-only CSV when no [delta] pairs are configured.
+        region_delta_df = pd.DataFrame(
+            columns=["region_id", "delta_key", "lhs_group", "rhs_group", "pearson_delta", "spearman_delta"]
+        )
 
     group_summary: Dict[str, Dict[str, Any]] = {}
     for group_key, indices in score_groups.items():
@@ -401,10 +401,8 @@ def main() -> None:
     global_metrics = {
         "num_regions": len(region_rows),
         "num_tracks": num_tracks,
-        "track_design": design,
-        "score_groups": score_groups,
-        "atac_baseline_timepoint": baseline,
-        "atac_infection_timepoints": infection,
+        "sample_order": score_groups,
+        "delta_pairs": {k: list(v) for k, v in delta_pairs.items()},
         "group_summary": group_summary,
         "delta_summary": delta_summary,
         "track_summary": track_summary,

@@ -13,7 +13,6 @@ import json
 import os
 import re
 import sys
-from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -52,18 +51,15 @@ def add_model_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict", action="store_true", help="Strict checkpoint loading.")
 
 
-def add_track_args(parser: argparse.ArgumentParser) -> None:
+def add_sample_order_args(parser: argparse.ArgumentParser, *, required: bool = True) -> None:
     parser.add_argument(
-        "--track-map",
-        default=None,
-        help="JSON/TOML mapping of timepoint to track indices. Defaults to ATAC tracks inferred from config.",
-    )
-    parser.add_argument("--baseline-timepoint", default=None, help="Baseline timepoint for atac delta importance.")
-    parser.add_argument(
-        "--infection-timepoints",
-        nargs="*",
-        default=None,
-        help="Infection timepoints. Defaults to all non-baseline timepoints in the atac inferred mapping.",
+        "--sample-order",
+        required=required,
+        help=(
+            "JSON/TOML file mapping group name -> list of track indices "
+            "(e.g. config/sample_order.toml). Optional [delta] table defines "
+            "explicit contrast pairs: name = [lhs_group, rhs_group]."
+        ),
     )
 
 
@@ -151,185 +147,61 @@ def load_mapping_file(path: str | Path) -> Dict[str, Any]:
     return raw
 
 
-def infer_atac_timepoint_tracks(config: Mapping[str, Any]) -> Dict[str, List[int]]:
-    bigwig_files = list(config.get("bigwig_files", []))
-    track_labels = config.get("track_label_list")
-    if track_labels is None:
-        atac_indices = list(range(len(bigwig_files)))
-    else:
-        atac_indices = [idx for idx, label in enumerate(track_labels) if int(label) == 1]
-
-    grouped: Dict[str, List[int]] = defaultdict(list)
-    for idx in atac_indices:
-        if idx >= len(bigwig_files):
-            continue
-        name = os.path.basename(str(bigwig_files[idx]))
-        match = re.match(r"([^._-]+)", name)
-        timepoint = match.group(1) if match else f"track{idx}"
-        grouped[timepoint].append(idx)
-
-    if not grouped:
-        raise ValueError("No ATAC tracks could be inferred from config['track_label_list'].")
-
-    def sort_key(item: Tuple[str, List[int]]) -> Tuple[int, Any]:
-        key = item[0]
-        return (0, int(key)) if key.isdigit() else (1, key)
-
-    return dict(sorted(grouped.items(), key=sort_key))
+SAMPLE_ORDER_RESERVED_KEYS = ("delta",)
 
 
-def infer_rna_design(config: Mapping[str, Any]) -> Dict[str, Dict[str, List[int]]]:
-    bigwig_files = list(config.get("bigwig_files", []))
-    track_labels = config.get("track_label_list")
-    if track_labels is None:
-        rna_indices = list(range(len(bigwig_files)))
-    else:
-        rna_indices = [idx for idx, label in enumerate(track_labels) if int(label) == 0]
+def load_sample_order(
+    path: str | Path,
+    num_tracks: int,
+) -> Tuple[Dict[str, List[int]], Dict[str, Tuple[str, str]]]:
+    """Load a flat sample-order mapping: group name -> list of track indices.
 
-    design: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
-    for idx in rna_indices:
-        if idx >= len(bigwig_files):
-            continue
-        name = os.path.basename(str(bigwig_files[idx]))
-        root = re.split(r"[-_.]", name)[0]
-        match = re.match(r"([A-Za-z]+)(\d+)?", root)
-        if not match:
-            continue
-        prefix = match.group(1)
-        number = match.group(2)
-        if number:
-            if prefix.upper() == "C":
-                design[number]["CK"].append(idx)
-            elif prefix.upper() == "T":
-                design[number]["infect"].append(idx)
-            else:
-                design[prefix.lower()]["CK"].append(idx)
-        else:
-            design[prefix.lower()]["CK"].append(idx)
+    The file (JSON or TOML) may contain an optional ``[delta]`` table defining
+    explicit contrast pairs: ``name = ["lhs_group", "rhs_group"]``. Group order
+    is preserved (it drives plot channel order). ``delta`` is a reserved key.
 
-    def sort_key(item: Tuple[str, Dict[str, List[int]]]) -> Tuple[int, Any]:
-        key = item[0]
-        return (0, int(key)) if key.isdigit() else (1, key)
+    Returns:
+        (groups, delta_pairs) where groups is {name: [indices]} and delta_pairs
+        is {name: (lhs_group, rhs_group)}.
+    """
+    raw = load_mapping_file(path)
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"Sample order file must contain a mapping, got {type(raw).__name__}.")
 
-    return {k: dict(v) for k, v in sorted(design.items(), key=sort_key)}
+    delta_raw = raw.pop("delta", {}) or {}
+    if not isinstance(delta_raw, Mapping):
+        raise ValueError(f"[delta] table must be a mapping, got {type(delta_raw).__name__}.")
 
+    reserved = [k for k in raw if str(k) in SAMPLE_ORDER_RESERVED_KEYS]
+    if reserved:
+        raise ValueError(f"Reserved group names cannot be used: {reserved}")
 
-def normalize_track_design(raw: Mapping[str, Any]) -> Dict[str, Any]:
-    if "RNA" in raw or "ATAC" in raw:
-        rna_raw = raw.get("RNA", {})
-        atac_raw = raw.get("ATAC", {})
-    else:
-        # Backward compatible flat mapping -> ATAC only
-        rna_raw = {}
-        atac_raw = raw
-
-    rna: Dict[str, Dict[str, List[int]]] = {}
-    for timepoint, groups in rna_raw.items():
-        if isinstance(groups, list):
-            rna[str(timepoint)] = {"CK": [int(x) for x in groups]}
-            continue
-        if not isinstance(groups, Mapping):
-            raise ValueError(f"RNA mapping for {timepoint!r} must be list or dict, got {type(groups).__name__}.")
-        normalized_groups: Dict[str, List[int]] = {}
-        for group_name, indices in groups.items():
-            if isinstance(indices, list):
-                normalized_groups[str(group_name)] = [int(x) for x in indices]
-            else:
-                raise ValueError(
-                    f"RNA mapping {timepoint!r}/{group_name!r} must be list of indices, got {type(indices).__name__}."
-                )
-        rna[str(timepoint)] = normalized_groups
-
-    atac: Dict[str, List[int]] = {}
-    for timepoint, indices in atac_raw.items():
-        if not isinstance(indices, list):
-            raise ValueError(f"ATAC mapping for {timepoint!r} must be list, got {type(indices).__name__}.")
-        atac[str(timepoint)] = [int(x) for x in indices]
-
-    return {"RNA": rna, "ATAC": atac}
-
-
-def resolve_track_design(
-    config: Mapping[str, Any],
-    track_map_path: Optional[str] = None,
-) -> Dict[str, Any]:
-    if track_map_path:
-        raw = load_mapping_file(track_map_path)
-        design = normalize_track_design(raw)
-    else:
-        design = {"RNA": infer_rna_design(config), "ATAC": infer_atac_timepoint_tracks(config)}
-    validate_track_design(design, int(config["num_tracks"]))
-    return design
-
-
-def validate_track_map(mapping: Mapping[str, Sequence[int]], num_tracks: int) -> None:
-    for timepoint, indices in mapping.items():
-        if not indices:
-            raise ValueError(f"Track mapping for {timepoint!r} is empty.")
-        for idx in indices:
-            if idx < 0 or idx >= num_tracks:
-                raise ValueError(f"Track index {idx} for {timepoint!r} outside [0, {num_tracks}).")
-
-
-def validate_track_design(design: Mapping[str, Any], num_tracks: int) -> None:
-    atac = design.get("ATAC", {})
-    rna = design.get("RNA", {})
-    validate_track_map(atac, num_tracks)
-    for timepoint, groups in rna.items():
-        if not isinstance(groups, Mapping):
-            raise ValueError(f"RNA groups for {timepoint!r} must be mapping.")
-        validate_track_map({f"{timepoint}:{k}": v for k, v in groups.items()}, num_tracks)
-
-
-def resolve_timepoints(
-    mapping: Mapping[str, Sequence[int]],
-    baseline_timepoint: Optional[str] = None,
-    infection_timepoints: Optional[Sequence[str]] = None,
-) -> Tuple[str, List[str]]:
-    keys = list(mapping.keys())
-    if not keys:
-        raise ValueError("Empty track mapping.")
-    baseline = baseline_timepoint or keys[0]
-    if baseline not in mapping:
-        raise ValueError(f"Baseline timepoint {baseline!r} not found in track mapping: {keys}")
-    infection = list(infection_timepoints) if infection_timepoints else [tp for tp in keys if tp != baseline]
-    missing = [tp for tp in infection if tp not in mapping]
-    if missing:
-        raise ValueError(f"Infection timepoints not found in track mapping: {missing}")
-    return baseline, infection
-
-
-def resolve_atac_timepoints(
-    design: Mapping[str, Any],
-    baseline_timepoint: Optional[str] = None,
-    infection_timepoints: Optional[Sequence[str]] = None,
-) -> Tuple[str, List[str]]:
-    atac = design.get("ATAC", {})
-    return resolve_timepoints(atac, baseline_timepoint=baseline_timepoint, infection_timepoints=infection_timepoints)
-
-
-def build_score_groups(design: Mapping[str, Any]) -> Dict[str, List[int]]:
     groups: Dict[str, List[int]] = {}
-    for timepoint, indices in design.get("ATAC", {}).items():
-        groups[f"ATAC::{timepoint}"] = list(indices)
-    for timepoint, conditions in design.get("RNA", {}).items():
-        for condition, indices in conditions.items():
-            groups[f"RNA::{timepoint}::{condition}"] = list(indices)
-    return groups
+    for name, indices in raw.items():
+        if not isinstance(indices, list) or not indices:
+            raise ValueError(f"Sample order group {name!r} must be a non-empty list of track indices.")
+        idx_list = [int(x) for x in indices]
+        out_of_range = [x for x in idx_list if x < 0 or x >= num_tracks]
+        if out_of_range:
+            raise ValueError(
+                f"Sample order group {name!r} has track indices outside [0, {num_tracks}): {out_of_range}"
+            )
+        groups[str(name)] = idx_list
 
+    if not groups:
+        raise ValueError(f"Sample order file defines no groups: {path}")
 
-def build_delta_pairs(
-    design: Mapping[str, Any],
-    atac_baseline: str,
-    atac_infection: Sequence[str],
-) -> Dict[str, Tuple[str, str]]:
-    pairs: Dict[str, Tuple[str, str]] = {}
-    for tp in atac_infection:
-        pairs[f"ATAC::{tp}"] = (f"ATAC::{tp}", f"ATAC::{atac_baseline}")
-    for tp, conditions in design.get("RNA", {}).items():
-        if "infect" in conditions and "CK" in conditions:
-            pairs[f"RNA::{tp}"] = (f"RNA::{tp}::infect", f"RNA::{tp}::CK")
-    return pairs
+    delta_pairs: Dict[str, Tuple[str, str]] = {}
+    for name, pair in delta_raw.items():
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError(f"Delta pair {name!r} must be [lhs_group, rhs_group], got {pair!r}.")
+        lhs, rhs = str(pair[0]), str(pair[1])
+        missing = [g for g in (lhs, rhs) if g not in groups]
+        if missing:
+            raise ValueError(f"Delta pair {name!r} references unknown groups: {missing}")
+        delta_pairs[str(name)] = (lhs, rhs)
+
+    return groups, delta_pairs
 
 
 def load_regions(

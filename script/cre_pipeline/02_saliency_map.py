@@ -14,13 +14,12 @@ from tqdm import tqdm
 
 from common import (
     add_model_args,
-    add_track_args,
-    build_score_groups,
+    add_sample_order_args,
     ensure_dir,
     load_regions,
     load_model_for_inference,
     load_project_config,
-    resolve_track_design,
+    load_sample_order,
     sanitize_sequence,
     save_json,
 )
@@ -54,15 +53,16 @@ def parse_region(raw: Optional[str]) -> Optional[Tuple[int, int]]:
 
 def resolve_saliency_tracks(
     config: Dict,
-    track_map: Optional[str],
+    sample_order_path: Optional[str],
     score_group: Optional[str],
     track_indices_raw: Optional[str],
 ) -> Optional[List[int]]:
     if score_group and track_indices_raw:
         raise ValueError("Use either --score-group or --track-indices, not both.")
     if score_group:
-        design = resolve_track_design(config, track_map)
-        groups = build_score_groups(design)
+        if not sample_order_path:
+            raise ValueError("--score-group requires --sample-order.")
+        groups, _ = load_sample_order(sample_order_path, int(config["num_tracks"]))
         if score_group not in groups:
             raise ValueError(f"Unknown score group {score_group!r}. Available: {sorted(groups)}")
         return list(groups[score_group])
@@ -96,7 +96,7 @@ def flush_chunk(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     add_model_args(parser)
-    add_track_args(parser)
+    add_sample_order_args(parser, required=False)
     parser.add_argument("--regions-bed", default=None, help="Optional BED regions. Defaults to config gene_bed.")
     parser.add_argument("--output-dir", default="results/saliency")
     parser.add_argument("--strand-mode", action="store_true", help="Use strand mode to load regions.")
@@ -136,7 +136,7 @@ def main() -> None:
     config = load_project_config(args.config)
     selected_tracks = resolve_saliency_tracks(
         config,
-        args.track_map,
+        args.sample_order,
         args.score_group,
         args.track_indices,
     )
@@ -159,8 +159,8 @@ def main() -> None:
     )
 
     if args.regions_bed is None:
-        print(f"Trying to load region bed from config toml {args.config['gene_bed']}")
-        if args.config['gene_bed'] is None:
+        print(f"Trying to load region bed from config toml {config['gene_bed']}")
+        if config.get('gene_bed') is None:
             raise ValueError(f"No region were detected from both {args.regions_bed} and {args.config}")
     regions = load_regions(config, bed_path=args.regions_bed, limit=args.limit_regions, strand_mode=args.strand_mode)
     print(f"Loading regions from {args.regions_bed} in strand mode: {args.strand_mode}")
@@ -221,7 +221,7 @@ def main() -> None:
         {
             "config": args.config,
             "ckpt": args.ckpt,
-            "track_map": args.track_map,
+            "sample_order": args.sample_order,
             "score_group": args.score_group,
             "track_indices": selected_tracks,
             "saliency_region": list(saliency_region) if saliency_region else None,

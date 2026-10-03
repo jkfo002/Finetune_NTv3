@@ -20,17 +20,14 @@ if str(REPO_ROOT) not in sys.path:
 
 from common import (
     add_model_args,
-    add_track_args,
-    build_delta_pairs,
-    build_score_groups,
+    add_sample_order_args,
     ensure_dir,
     load_regions,
     load_mask_intervals_json,
     load_model_for_inference,
     load_project_config,
+    load_sample_order,
     predict_tokens,
-    resolve_atac_timepoints,
-    resolve_track_design,
     save_json,
     sliding_mask_windows,
     tokenize_sequences,
@@ -299,7 +296,7 @@ def load_regions_strand(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     add_model_args(parser)
-    add_track_args(parser)
+    add_sample_order_args(parser, required=True)
     parser.add_argument("--regions-bed", default=None, help="Optional BED regions. Defaults to config gene_bed.")
     parser.add_argument("--output-dir", default="results/ism")
     parser.add_argument(
@@ -341,14 +338,7 @@ def main() -> None:
 
     # project config
     config = load_project_config(args.config)
-    design = resolve_track_design(config, args.track_map)
-    baseline, infection = resolve_atac_timepoints(
-        design,
-        baseline_timepoint=args.baseline_timepoint,
-        infection_timepoints=args.infection_timepoints,
-    )
-    score_groups = build_score_groups(design)
-    delta_pairs = build_delta_pairs(design, baseline, infection)
+    score_groups, delta_pairs = load_sample_order(args.sample_order, int(config["num_tracks"]))
     sequence_length = int(config["sequence_length"])
 
     # model checks
@@ -376,8 +366,8 @@ def main() -> None:
         strict=args.strict,
     )
     if args.regions_bed is None:
-        print(f"Trying to load region bed from config toml {args.config['gene_bed']}")
-        if args.config['gene_bed'] is None:
+        print(f"Trying to load region bed from config toml {config['gene_bed']}")
+        if config.get('gene_bed') is None:
             raise ValueError(f"No region were detected from both {args.regions_bed} and {args.config}")
     regions = load_regions_strand(config, bed_path=args.regions_bed, limit=args.limit_regions)
 
@@ -433,15 +423,24 @@ def main() -> None:
     pd.DataFrame(overall_rows).to_csv(output_dir / "ism_window_overall.csv", index=False)
     pd.DataFrame(track_rows).to_csv(output_dir / "ism_window_per_track.csv", index=False)
     pd.DataFrame(group_rows).to_csv(output_dir / "ism_window_per_group.csv", index=False)
-    pd.DataFrame(delta_rows).to_csv(output_dir / "ism_window_delta.csv", index=False)
+    if delta_rows:
+        delta_df = pd.DataFrame(delta_rows)
+    else:
+        # Keep a header-only CSV when no [delta] pairs are configured.
+        delta_df = pd.DataFrame(
+            columns=[
+                "region_index", "region_id", "chrom", "tss_start", "tss_end", "region_start", "region_end",
+                "sequence_length", "scheme", "original_overall_score", "window_idx", "mask_start", "mask_end",
+                "delta_key", "lhs_group", "rhs_group", "original_delta", "masked_delta", "importance_delta",
+            ]
+        )
+    delta_df.to_csv(output_dir / "ism_window_delta.csv", index=False)
     pd.DataFrame(region_metadata).to_csv(output_dir / "region_metadata.csv", index=False)
     save_json(
         {
-            "track_design": design,
-            "score_groups": score_groups,
+            "sample_order": score_groups,
             "delta_pairs": {k: list(v) for k, v in delta_pairs.items()},
-            "atac_baseline_timepoint": baseline,
-            "atac_infection_timepoints": infection,
+            "sample_order_path": str(args.sample_order),
             "ism_scheme": args.ism_scheme,
             "scan_TSS_up": args.scan_TSS_up,
             "scan_TSS_down": args.scan_TSS_down,
