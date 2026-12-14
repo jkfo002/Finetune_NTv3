@@ -17,10 +17,10 @@ EXPERT_CMAP_COLORS = [
     "#ffbb78",
 ]
 def visualization_channels(
-    targets, preds, 
-    save_path=None, 
-    channels=None, 
-    ylim=None, 
+    targets, preds,
+    save_path=None,
+    channels=None,
+    ylim=None,
     channel_names=None,
     target_color="#779a92",
     pred_color="#9aadbe",
@@ -29,6 +29,7 @@ def visualization_channels(
     axis_off=True,
     channel_height=4,
     pic_width=15,
+    also_pdf=False,
    ):
 
     """
@@ -95,6 +96,8 @@ def visualization_channels(
 
     if save_path is not None:
         plt.savefig(save_path, dpi=300)
+        if also_pdf:
+            plt.savefig(str(save_path).rsplit(".", 1)[0] + ".pdf")
     else:
         plt.show()
     plt.close()
@@ -113,6 +116,7 @@ def visualization_channels_means(
     axis_off=True,
     channel_height=4,
     pic_width=15,
+    also_pdf=False,
 ):
     """Means replicates within both target and pred channels, then plots them.
 
@@ -123,6 +127,7 @@ def visualization_channels_means(
             channel indices that should be averaged into it.
         save_path / channels / ylim / styling kwargs: forwarded to
             `visualization_channels` (same defaults).
+        also_pdf: additionally save the same figure as a PDF next to save_path.
     """
     assert targets.shape == preds.shape, "targets and preds must have the same shape"
     assert targets.shape[0] == 1, "targets and preds must have batch size of 1"
@@ -152,6 +157,7 @@ def visualization_channels_means(
         axis_off=axis_off,
         channel_height=channel_height,
         pic_width=pic_width,
+        also_pdf=also_pdf,
     )
 
 

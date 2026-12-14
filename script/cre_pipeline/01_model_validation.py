@@ -158,6 +158,7 @@ def plot_region_tracks(
         dict(mean_order),
         save_path=str(save_path),
         ylim=ylim,
+        also_pdf=True,
     )
     return str(save_path)
 

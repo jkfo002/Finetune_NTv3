@@ -259,20 +259,27 @@ class SaliencyComputer:
 
         self.vocab_size = tokenizer.vocab_size
         
-    def compute_saliency(self, sequence: str):
+    def compute_saliency(self, sequence: str, exon_mask=None):
         """Compute saliency map for given sequence.
 
         Args:
             sequence: DNA sequence string to compute saliency for.
+            exon_mask: Optional boolean array (numpy) over the logits
+                positions. When provided, only positions where the mask is
+                True enter the scoring sum (Borzoi-style exon-aggregated
+                coverage gradient); the backward target becomes log of the
+                exon-restricted, track-normalized sum.
 
         Returns:
             tuple: (gradients, one_hot_sequence) where gradients is the
                 saliency scores and one_hot_sequence is the one-hot encoded
                 input sequence.
         """
-        # Tokenize
+        # Tokenize (add_special_tokens=False: NT 系 tokenizer 虽默认不插入
+        # 特殊 token, 显式关闭以避免更换 ckpt 时位置轴静默错位)
         batch = self.tokenizer(
             [sequence],
+            add_special_tokens=False,
             padding="max_length",
             truncation=True,
             max_length=self.sequence_length,
@@ -320,7 +327,16 @@ class SaliencyComputer:
             prom_logits = logits
         else:
             prom_start, prom_end = self.region
-            prom_logits = logits[:, prom_start:prom_end, :] 
+            prom_logits = logits[:, prom_start:prom_end, :]
+
+        # Exon-level aggregation: restrict the scored positions to annotated exons
+        if exon_mask is not None:
+            mask_t = torch.as_tensor(np.asarray(exon_mask, dtype=bool)).to(logits.device)
+            if mask_t.shape[0] != prom_logits.shape[1]:
+                raise ValueError(
+                    f"exon_mask length ({mask_t.shape[0]}) != logits length ({prom_logits.shape[1]})"
+                )
+            prom_logits = prom_logits[:, mask_t, :]
 
         # Select tracks and compute score
         if self.track_indices is not None:
