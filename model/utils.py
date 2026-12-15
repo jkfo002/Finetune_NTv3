@@ -56,58 +56,129 @@ def init_moe_model(config: Dict, model_cls) -> Tuple[nn.Module, AutoTokenizer]:
     )
     return model, tokenizer
 
-def gene_filter(gene_df, faidx, TSS_region_len_up, TSS_region_len_down):
+def _tss_regions(gene_df, TSS_region_len_up, TSS_region_len_down, strand_mode=False):
     """
-    过滤基因数据框，保留在基因组中的基因
+    计算每个基因 TSS 上下游区域坐标（长度为 up + down）。
+    strand_mode=False 时直接以 start 作为 TSS；
+    strand_mode=True 时正链（"+"、"."）用 start，负链（"-"）用 end 且上下游方向相反。
+    :return: (region_start, region_end)
+    """
+    if not strand_mode:
+        tss = gene_df["start"]
+        return tss - TSS_region_len_up, tss + TSS_region_len_down
+
+    strand = gene_df["strand"]
+    invalid = strand[~strand.isin(["+", "-", "."])].unique().tolist()
+    if invalid:
+        raise ValueError(f"Invalid strand: {invalid}. Expected '+', '-' or '.'.")
+
+    minus = strand == "-"
+    tss = gene_df["start"].where(~minus, gene_df["end"])
+    up = np.where(minus, TSS_region_len_down, TSS_region_len_up)
+    down = np.where(minus, TSS_region_len_up, TSS_region_len_down)
+    return tss - up, tss + down
+
+
+def gene_filter(gene_df, faidx, TSS_region_len_up, TSS_region_len_down, strand_mode=False):
+    """
+    过滤基因数据框，仅保留 TSS 上下游区域完全落在染色体范围内的基因
     :param gene_df: 基因数据框
     :param faidx: pyfaidx
-    :return: 过滤后的基因数据框
-    """
-    # 过滤基因数据框，保留在基因组中的基因
-    input_gene_sets = []
-    for _, row in gene_df.iterrows():
-        chrom = row["chrom"]
-        start = row["start"]
-        end = row["end"]
-        gene_id = row["id"]
-        if start - TSS_region_len_up > 0 and start + TSS_region_len_down < len(faidx[chrom]):
-            input_gene_sets.append(gene_id)
-    filted_gene_df = gene_df[gene_df["id"].isin(input_gene_sets)]
-
-    return filted_gene_df
-
-def load_Data(gene_df, faidx, TSS_region_len_up, TSS_region_len_down, strand_mode=False):
-    """
-    加载基因数据和h5ad文件
-    :param gene_df: 基因数据框
     :param TSS_region_len_up: TSS区域长度 up
     :param TSS_region_len_down: TSS区域长度 down
+    :param strand_mode: 是否按链方向确定 TSS
+    :return: 过滤后的基因数据框
     """
+    region_start, region_end = _tss_regions(
+        gene_df, TSS_region_len_up, TSS_region_len_down, strand_mode
+    )
+    chrom_len = gene_df["chrom"].map({chrom: len(faidx[chrom]) for chrom in gene_df["chrom"].unique()})
+    keep = (region_start > 0) & (region_end < chrom_len)
 
-    filted_gene_df = gene_filter(gene_df, faidx, TSS_region_len_up, TSS_region_len_down).copy()
-    if strand_mode:
-        try:
-            def _by_strand(row):
-                strand = row["strand"]
-                if strand == "+" or strand == ".":
-                    return row["start"] - TSS_region_len_up, row["start"] + TSS_region_len_down
-                elif strand == "-":
-                    return row["end"] - TSS_region_len_down, row["end"] + TSS_region_len_up
+    return gene_df[keep]
+
+
+def _drop_zero_signal_regions(regions, track_path_list, keep_target_center_fraction=1.0):
+    """
+    预扫描 track 信号，丢弃中心目标区间内所有 track 均为 0（NaN 视为 0）的区域。
+    读取坐标与 GenomeBigWigDataset 保持一致：0-based [region_start-1, region_end-1)，
+    并只检查中心裁剪后的目标区间；任一 track 出现非零值即保留该区域。
+    :param regions: 含 chrom / region_start / region_end 的数据框
+    :param track_path_list: track 文件路径列表（.h5 或 .bw）
+    :param keep_target_center_fraction: 中心目标区间比例，需与训练时一致
+    :return: 过滤后的数据框
+    """
+    import h5py
+    import pyBigWig
+
+    handles = []
+    try:
+        for path in track_path_list:
+            if path.endswith(".h5"):
+                handles.append(h5py.File(path, "r"))
+            elif path.endswith(".bw"):
+                handles.append(pyBigWig.open(path))
+            else:
+                raise ValueError(f"Unsupported track file format: {path}. Expected '.h5' or '.bw'.")
+
+        keep = np.zeros(len(regions), dtype=bool)
+        rows = regions[["chrom", "region_start", "region_end"]].itertuples(index=False, name=None)
+        for i, (chrom, region_start, region_end) in enumerate(tqdm.tqdm(rows, total=len(regions))):
+            offset = int((region_end - region_start) * (1 - keep_target_center_fraction) // 2)
+            start = int(region_start) - 1 + offset
+            end = int(region_end) - 1 - offset
+            for path, handle in zip(track_path_list, handles):
+                if path.endswith(".h5"):
+                    window = np.asarray(handle[chrom][start:end])
                 else:
-                    raise ValueError(f"Invalid strand: {strand}")
-            strand_regions = filted_gene_df.apply(_by_strand, axis=1, result_type="expand")
-            strand_regions.columns = ["region_start", "region_end"]
-            filted_gene_df[["region_start", "region_end"]] = strand_regions
-        except Exception as e:
-            print(f"Error in _by_strand: {e}")
-            raise e
-    else:
-        filted_gene_df['region_start'] = filted_gene_df['start'] - TSS_region_len_up
-        filted_gene_df['region_end'] = filted_gene_df['start'] + TSS_region_len_down
-        
+                    window = handle.values(chrom, start, end, numpy=True)
+                if np.nan_to_num(window, nan=0.0).any():
+                    keep[i] = True
+                    break
+    finally:
+        for handle in handles:
+            handle.close()
+
+    print(f"drop all-zero signal regions: {int((~keep).sum())} / {len(regions)}")
+    return regions[keep]
+
+def load_Data(
+    gene_df,
+    faidx,
+    TSS_region_len_up,
+    TSS_region_len_down,
+    strand_mode=False,
+    track_path_list=None,
+    keep_target_center_fraction=1.0,
+):
+    """
+    加载基因数据框，计算 TSS 上下游区域坐标并去重
+    :param gene_df: 基因数据框
+    :param faidx: pyfaidx
+    :param TSS_region_len_up: TSS区域长度 up
+    :param TSS_region_len_down: TSS区域长度 down
+    :param strand_mode: False 时直接使用 gene_filter（以 start 作为 TSS）；
+                        True 时正链用 start，负链用 end
+    :param track_path_list: 传入 track 文件路径（.h5/.bw）时预扫描信号，
+                            丢弃中心目标区间全为 0 的区域；None 表示不过滤
+    :param keep_target_center_fraction: 预扫描检查的中心区间比例，需与训练时一致
+    :return: 含 region_start / region_end 的基因数据框
+    """
+    filted_gene_df = gene_filter(
+        gene_df, faidx, TSS_region_len_up, TSS_region_len_down, strand_mode=strand_mode
+    ).copy()
+    filted_gene_df["region_start"], filted_gene_df["region_end"] = _tss_regions(
+        filted_gene_df, TSS_region_len_up, TSS_region_len_down, strand_mode
+    )
+
     print("before drop duplicates: ", filted_gene_df.shape)
-    filted_gene_df = filted_gene_df.drop_duplicates(subset=['region_start', 'region_end'])
+    filted_gene_df = filted_gene_df.drop_duplicates(subset=["chrom", "region_start", "region_end"])
     print("after drop duplicates: ", filted_gene_df.shape)
+
+    if track_path_list is not None:
+        filted_gene_df = _drop_zero_signal_regions(
+            filted_gene_df, track_path_list, keep_target_center_fraction
+        )
 
     return filted_gene_df
 

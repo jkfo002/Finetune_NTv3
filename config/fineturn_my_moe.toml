@@ -33,6 +33,14 @@ track_label_list = [
     1, 1, 1, 1, 1, 1, 1, 1,
 ]
 
+# dataset setting
+mRNA_only = true
+## chrom_level_test: True: Use chromsome level held out test dataset; False: Use random test dataset 8:1:1
+chrom_level_test = true
+## Used only when chrom_level_test is True
+chrom_valid = "A157_chr03"
+chrom_test = "A157_chr09"
+
 # training
 ## MoE: use HFModelWithMoE + MyModelMOE (head_type is ignored)
 use_moe = true
@@ -73,3 +81,5 @@ swanlab_experiment_name = "NTv3-pre-8M_fineturn_25.6k_k0.75_moe"
 swanlab_description = "NTv3 8M MoE finetuning (soft routing, 8 experts); see config/MOE.json for routing/top_k/loss"
 swanlab_logdir = "/vepfs-C/vepfs_public/daijc/lncRNA_article/NTv3-pre-8M_fineturn_25.6k_k0.75_arcsinh_moe/swanlog"
 swanlab_workspace = "jkfo002"
+## whether upload swanlab offline/online
+swanlab_mode = "online"

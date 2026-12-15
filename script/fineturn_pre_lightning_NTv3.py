@@ -109,27 +109,55 @@ def main():
         model, tokenizer = init_model(config, HFModelWithHead)
 
     # data path
+    bigwig_path_list = [os.path.join(config["training_data_dir"], f) for f in config["bigwig_files"]]
     faidx = pyfaidx.Fasta(config["fasta_path"])
     gene_bed = os.path.join(config["training_data_dir"], config["gene_bed"])
-    gene_bed = pd.read_csv(gene_bed, sep="\t", header=None, names=["chrom", "start", "end", "id", "type"])
-    gene_bed = load_Data(gene_bed, faidx, config["TSS_up"], config["TSS_down"])
+    gene_bed = pd.read_csv(gene_bed, sep="\t", header=None, names=["chrom", "start", "end", "id", "type", "strand"])
+    # 预扫描 track 信号，丢弃中心目标区间全为 0 的区域
+    gene_bed = load_Data(
+        gene_bed,
+        faidx,
+        config["TSS_up"],
+        config["TSS_down"],
+        strand_mode=True,
+        track_path_list=bigwig_path_list,
+        keep_target_center_fraction=config["keep_target_center_fraction"],
+    )
     faidx.close()
 
-    # 随机打乱gene bed
-    gene_bed = gene_bed.sample(frac=1, random_state=42).reset_index(drop=True)
-    total_size = len(gene_bed)
-    train_size, val_size = int(total_size * 0.8), int(total_size * 0.1)
-    train_chrom_regions = gene_bed.iloc[:train_size]
-    valid_chrom_regions = gene_bed.iloc[train_size:train_size + val_size]
-    test_chrom_regions = gene_bed.iloc[train_size + val_size:]
-    print("="*30)
-    print(f"train_size: {train_size}, val_size: {val_size}, test_size: {total_size - train_size - val_size}")
-    print("="*30)
+    # set dataset
+    if config.get("mRNA_only", False):
+        gene_bed = gene_bed[gene_bed["type"] == "mRNA"]
+    if not config.get("chrom_level_test", False):
+        gene_bed = gene_bed.sample(frac=1, random_state=42).reset_index(drop=True)
+        total_size = len(gene_bed)
+        train_size, val_size = int(total_size * 0.8), int(total_size * 0.1)
+        train_chrom_regions = gene_bed.iloc[:train_size]
+        valid_chrom_regions = gene_bed.iloc[train_size:train_size + val_size]
+        test_chrom_regions = gene_bed.iloc[train_size + val_size:]
+        print("="*30)
+        print(f"train_size: {train_size}, val_size: {val_size}, test_size: {total_size - train_size - val_size}")
+        print("="*30)
+    else:
+        # use specific chrom as vaild/test dataset
+        valid_chrom = config["chrom_valid"]
+        test_chrom = config["chrom_test"]
+        
+        train_chrom_regions = gene_bed[(gene_bed["chrom"] != valid_chrom) & (gene_bed["chrom"] != test_chrom)]
+        test_chrom_regions = gene_bed[gene_bed["chrom"] == test_chrom]
+        valid_chrom_regions = gene_bed[gene_bed["chrom"] == valid_chrom]
+        # shuffle each split to avoid chromosome-ordered batches
+        train_chrom_regions = train_chrom_regions.sample(frac=1, random_state=42).reset_index(drop=True)
+        valid_chrom_regions = valid_chrom_regions.sample(frac=1, random_state=42).reset_index(drop=True)
+        test_chrom_regions = test_chrom_regions.sample(frac=1, random_state=42).reset_index(drop=True)
+        print("="*30)
+        print(f"train_size: {len(train_chrom_regions)}, val_size: {len(valid_chrom_regions)}, test_size: {len(test_chrom_regions)}")
+        print("="*30)
 
     # lightning dataset
     pl_datamodule = MyDataModule_NTv3(
         fasta_path=config["fasta_path"],
-        bigwig_path_list=[os.path.join(config["training_data_dir"], f) for f in config["bigwig_files"]],
+        bigwig_path_list=bigwig_path_list,
         train_chrom_regions=train_chrom_regions,
         val_chrom_regions=valid_chrom_regions,
         test_chrom_regions=test_chrom_regions,
